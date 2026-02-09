@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\TeamServiceMessageing;
 use App\Services\TeamsService;
 use Illuminate\Http\Request;
 use TheNetworg\OAuth2\Client\Provider\Azure;
@@ -20,11 +21,11 @@ class TeamsController extends Controller
         $authUrl = $provider->getAuthorizationUrl([
             // 'scope' => 'openid profile offline_access User.Read Chat.ReadWrite Chat.Create'
             'scope' => 'openid profile offline_access User.Read Chat.ReadWrite Chat.ReadWrite.All ChannelMessage.Send Chat.Create'
-        ]
-        );
+        ]);
         session(['oauth2state' => $provider->getState()]);
         return redirect($authUrl);
     }
+
 
 
     public function getAccessToken(Request $request){
@@ -52,10 +53,38 @@ class TeamsController extends Controller
 
     }
 
-    public function sendMessage(Request $request){
+    public function getUsers(){
+        $teamsService = new TeamServiceMessageing();
+        return $teamsService->getUsers();
+    }
+
+    public function sendMessageTest(Request $request){
         $teamsService = new TeamsService();
         // $accessToken = $teamsService->getAccessToken();
         return $teamsService->sendMessage();
+        // return $accessToken;
+    }
+
+     public function sendMessage(Request $request){
+        $userId = $request->get('userId');
+        $message = $request->get('message');
+        // dd([$userId, $message]);
+        $teamsService = new TeamServiceMessageing();
+
+        // $accessToken = $teamsService->getAccessToken();
+        if($teamsService->sendMessage($userId, $message)){
+
+         return response()->json([
+             'success' => true,
+             'message' => 'Message sent successfully',
+         ],200);
+         }else{
+            return response()->json([
+                'success' => false,
+                'message' => 'Message not sent',
+            ],500);
+         }
+
         // return $accessToken;
     }
 

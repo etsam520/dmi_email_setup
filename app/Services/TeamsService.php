@@ -74,7 +74,7 @@ class TeamsService
     private function me(){
         // GET https://graph.microsoft.com/v1.0/me
         //GET https://graph.microsoft.com/v1.0/me Authorization: Bearer {delegated_access_token}
-        $response = Http::withToken($this->getAccessToken())
+        $response = Http::withToken(session('graph_token'))
         ->get("https://graph.microsoft.com/v1.0/me");
         return $response->json();
     }
@@ -93,8 +93,8 @@ class TeamsService
                         "roles" => ["owner"],
                         "user@odata.bind" =>
                             // "https://graph.microsoft.com/v1.0/users/{APP_USER_ID}"
-                            // "https://graph.microsoft.com/v1.0/users/".$this->me()['id']
-                            "https://graph.microsoft.com/v1.0/users/".$this->getUserId("ehtesham@sparrowhost.in")
+                            "https://graph.microsoft.com/v1.0/users/".$this->me()['id']
+                            // "https://graph.microsoft.com/v1.0/users/".$this->getUserId("ehtesham@sparrowhost.in")
                     ],
                     [
                         "@odata.type" => "#microsoft.graph.aadUserConversationMember",
@@ -124,9 +124,10 @@ class TeamsService
     }
 
     public function sendMessage($message=null){
+
         $this->accessToken = $this->getAccessToken();
         // echo $this->accessToken;
-// exit;
+        // exit;
         $userId = $this->getUserId("faisal@sparrowhost.in");
         // dd($userId);
 
@@ -141,8 +142,6 @@ class TeamsService
                 "content" => "🚨 <b>Important Notice</b><br>Your report is ready."
             ]
         ]);
-
-        dd($abc);
         dd($abc->json());
     }
 

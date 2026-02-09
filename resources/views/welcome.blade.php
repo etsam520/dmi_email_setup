@@ -1,71 +1,142 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Send to Teams</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="csrf-token" content="{{csrf_token()}}">
+  <title>Send Teams Message</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-gray-100 flex items-center justify-center min-h-screen">
-  <div class="bg-white p-8 rounded-xl shadow-lg w-full max-w-md">
-    <h1 class="text-2xl font-bold mb-6 text-center">Send Message to Teams</h1>
-    <form id="teamsForm" class="space-y-4">
+
+<body class="min-h-screen bg-gradient-to-br from-blue-100 to-indigo-200 flex items-center justify-center p-4">
+
+  <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl overflow-hidden">
+
+    <!-- Header -->
+    <div class="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-white">
+      <h1 class="text-2xl font-bold">Microsoft Teams Messenger</h1>
+      <p class="text-sm opacity-90">Send a custom message to an Azure AD user</p>
+    </div>
+
+    <!-- Form -->
+    <form id="teamsForm" class="p-6 space-y-5">
+
+      <!-- User Select -->
       <div>
-        <label class="block mb-1 font-medium">Your Name</label>
-        <input type="text" name="name" required class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <label class="block text-sm font-medium mb-1">Select User</label>
+        <select
+          id="userSelect"
+          class="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+        >
+          <option value="">Loading users...</option>
+        </select>
       </div>
+
+      <!-- Message -->
       <div>
-        <label class="block mb-1 font-medium">Message</label>
-        <textarea name="message" required rows="4" class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
+        <label class="block text-sm font-medium mb-1">Message</label>
+        <textarea
+          name="message"
+          rows="4"
+          class="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+          placeholder="Type at least 30 characters..."
+        ></textarea>
       </div>
-      <button type="submit" class="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700 transition">Send to Teams</button>
+
+      <!-- Button -->
+      <button
+        type="button"
+        id="sendButton"
+        disabled
+        class="w-full bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition disabled:opacity-50"
+      >
+        Send Message
+      </button>
+
+      <!-- Status -->
+      <p id="status" class="text-center text-sm"></p>
     </form>
-    <p id="status" class="mt-4 text-center text-gray-600"></p>
   </div>
 
   <script>
-    const form = document.getElementById('teamsForm');
-    const status = document.getElementById('status');
+    const form = document.getElementById("teamsForm");
+    const status = document.getElementById("status");
+    const userSelect = document.getElementById("userSelect");
+    const sendButton = document.getElementById("sendButton");
+    const messageInput = form.message;
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const USERS_API = "/users";
+    const SEND_API = "/sendMessage";
 
-      const name = form.name.value.trim();
-      const message = form.message.value.trim();
+    // Load users
+    async function loadUsers() {
+      try {
+        const res = await fetch(USERS_API);
+        const users = await res.json();
 
-      if (!name || !message) return;
+        userSelect.innerHTML = '<option value="">Select a user</option>';
 
-      // Replace with your Teams Incoming Webhook URL
-      const webhookUrl = "YOUR_TEAMS_WEBHOOK_URL";
+        users.forEach(user => {
+          const option = document.createElement("option");
+          option.value = user.id;
+          option.textContent = `${user.displayName} (${user.mail || user.userPrincipalName})`;
+          userSelect.appendChild(option);
+        });
+      } catch (err) {
+        userSelect.innerHTML = '<option value="">Failed to load users</option>';
+        console.error(err);
+      }
+    }
 
+    loadUsers();
+
+    // Enable button only when valid
+    function validateForm() {
+    console.log(messageInput.value.trim().length);
+      const isValid =
+        messageInput.value.trim().length >= 30;
+
+      sendButton.disabled = !isValid;
+      status.textContent = "";
+    }
+
+    messageInput.addEventListener("input", validateForm);
+    userSelect.addEventListener("change", validateForm);
+
+    // Send message
+    sendButton.addEventListener("click", async () => {
       const payload = {
-        text: `**${name}** says:\n${message}`
+        userId: userSelect.value,
+        message: messageInput.value.trim()
       };
 
+      if (!payload.userId || !payload.message) return;
+
+      status.textContent = "Sending...";
+      status.className = "text-center text-sm text-gray-500";
+      sendButton.disabled = true;
+
       try {
-        const response = await fetch(webhookUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+        const res = await fetch(SEND_API, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token" : document.querySelector('meta[name="csrf-token"]').getAttribute('content')},
           body: JSON.stringify(payload)
         });
 
-        if (response.ok) {
-          status.textContent = "Message sent successfully!";
-          status.classList.remove("text-red-600");
-          status.classList.add("text-green-600");
-          form.reset();
-        } else {
-          throw new Error('Failed to send message');
-        }
+        if (!res.ok) throw new Error();
+
+        status.textContent = "✅ Message sent successfully!";
+        status.className = "text-center text-sm text-green-600";
+        form.reset();
+        sendButton.disabled = true;
+
       } catch (err) {
-        status.textContent = "Error sending message. Try again.";
-        status.classList.remove("text-green-600");
-        status.classList.add("text-red-600");
+        status.textContent = "❌ Failed to send message.";
+        status.className = "text-center text-sm text-red-600";
         console.error(err);
       }
     });
   </script>
+
 </body>
 </html>
