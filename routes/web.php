@@ -21,3 +21,6 @@ Route::get('/auth/get-access-token', '\App\Http\Controllers\TeamsController@getA
 Route::get('/send-message-test', '\App\Http\Controllers\TeamsController@sendMessageTest');
 Route::post('/sendMessage', '\App\Http\Controllers\TeamsController@sendMessage');
 
+
+Route::get('/send-mail-test', '\App\Http\Controllers\DmiController@sendMailTest');
+

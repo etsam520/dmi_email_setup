@@ -78,6 +78,14 @@ class TeamServiceMessageing
         return $response->json();
     }
 
+    public function getBotUserId(){
+        // GET https://graph.microsoft.com/v1.0/users?$filter=appId eq '{BOT_APP_ID}'
+        $response = Http::withToken(session('graph_token'))
+        ->get("https://graph.microsoft.com/v1.0/users?\$filter=appId eq '{".env('BOT_APP_ID')."}'");
+        $response = $response->json();
+        return $response['value'][0]['id'] ?? null;
+    }
+
     private function getChatId($userId){
         if ($this->accessToken == null) {
             $this->accessToken = $this->getAccessToken();
@@ -154,6 +162,8 @@ class TeamServiceMessageing
        $abc = $abc->json() ;
        return isset($abc['id']) ? true : false;
     }
+
+
 
 
 }
