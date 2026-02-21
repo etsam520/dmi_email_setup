@@ -45,4 +45,20 @@ class User extends Authenticatable
             'password' => 'hashed',
         ];
     }
+
+    /**
+     * Get the customers for the user
+     */
+    public function customers()
+    {
+        return $this->hasMany(Customer::class);
+    }
+
+    /**
+     * Get the user's primary/active customer
+     */
+    public function activeCustomer()
+    {
+        return $this->hasOne(Customer::class)->where('is_active', true)->latest();
+    }
 }

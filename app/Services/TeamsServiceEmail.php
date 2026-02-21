@@ -3,201 +3,335 @@ namespace App\Services;
 
 use App\Models\OutlookAdToken;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Mail;
-
 
 class TeamsServiceEmail
 {
-    protected $tenantId;
-    protected $clientId;
-    protected $clientSecret;
-    private $outlookAdToken;
-    private $chatId;
-    private $accessToken;
+    private $currentTenantId;
 
-
-
-
-    public function __construct()
+    /**
+     * Set the tenant context for subsequent operations
+     *
+     * @param string $tenantId Customer's Azure AD Tenant ID
+     * @return self
+     */
+    public function forTenant(string $tenantId): self
     {
-        $this->tenantId = env('AZURE_TENANT_ID');
-        $this->clientId = env('AZURE_CLIENT_ID');
-        $this->clientSecret = env('AZURE_CLIENT_SECRET');
+        $this->currentTenantId = $tenantId;
+        return $this;
     }
 
-    // Get OAuth2 token
-    public function getAccessToken()
+    /**
+     * Get valid access token for the current tenant
+     * Automatically refreshes if expired
+     *
+     * @return string
+     * @throws \Exception
+     */
+    public function getAccessToken(): string
     {
-        if ($this->isExpired()) {
-        $response = Http::asForm()->post("https://login.microsoftonline.com/{$this->tenantId}/oauth2/v2.0/token", [
-            'grant_type' => 'client_credentials',
-            'client_id' => $this->clientId,
-            'client_secret' => $this->clientSecret,
-            'scope' => 'https://graph.microsoft.com/.default',
-        ]);
-        // dd($response->json());
-        $this->outlookAdToken = OutlookAdToken::updateOrCreate(
-           ['tenant_id' => $this->tenantId] ,
-            [
-            'access_token' => $response->json()['access_token'],
-            'refresh_token' => "ff",
-            'expires_in' => now()->addSecond($response->json()['expires_in']),
-            'token_type' => $response->json()['token_type'],
-            'scope' => "ll",
-            'tenant_id' => $this->tenantId,
-        ]);
-        // dd($response->json());
-
-        return $response->json()['access_token'] ?? null;
+        if (!$this->currentTenantId) {
+            throw new \Exception('Tenant ID not set. Call forTenant() first.');
         }
-        return $this->outlookAdToken->access_token;
+
+        $tokenRecord = OutlookAdToken::where('tenant_id', $this->currentTenantId)
+            ->where('is_active', true)
+            ->first();
+
+        if (!$tokenRecord) {
+            throw new \Exception("No active token found for tenant: {$this->currentTenantId}");
+        }
+
+        // Check if token is expired or will expire in next 5 minutes
+        if (now()->addMinutes(5)->greaterThan($tokenRecord->expires_at)) {
+            Log::info('Token expired or expiring soon, refreshing', [
+                'tenant_id' => $this->currentTenantId,
+            ]);
+            return $this->refreshAccessToken($tokenRecord);
+        }
+
+        return $tokenRecord->access_token;
     }
 
-    public function getTenantId()
+    /**
+     * Refresh access token using client credentials (application permissions)
+     *
+     * @param OutlookAdToken $tokenRecord
+     * @return string New access token
+     * @throws \Exception
+     */
+    private function refreshAccessToken(OutlookAdToken $tokenRecord): string
     {
-        return $this->tenantId;
+        // Use client credentials flow for application permissions
+        $response = Http::asForm()->post(
+            "https://login.microsoftonline.com/{$tokenRecord->tenant_id}/oauth2/v2.0/token",
+            [
+                'client_id' => config('services.microsoft.client_id'),
+                'client_secret' => config('services.microsoft.client_secret'),
+                'grant_type' => 'client_credentials',
+                'scope' => 'https://graph.microsoft.com/.default',
+            ]
+        );
+
+        if ($response->failed()) {
+            Log::error('Token refresh failed', [
+                'tenant_id' => $tokenRecord->tenant_id,
+                'error' => $response->body(),
+            ]);
+            throw new \Exception('Failed to refresh access token: ' . $response->body());
+        }
+
+        $data = $response->json();
+
+        // Update token in database (client credentials doesn't return refresh token)
+        $tokenRecord->update([
+            'access_token' => $data['access_token'],
+            'expires_at' => now()->addSeconds($data['expires_in']),
+        ]);
+
+        Log::info('Token refreshed successfully', [
+            'tenant_id' => $tokenRecord->tenant_id,
+        ]);
+
+        return $data['access_token'];
     }
 
-
-
-    public function isExpired(){
-      $this->outlookAdToken = OutlookAdToken::where('tenant_id', $this->tenantId)->first();
-      if($this->outlookAdToken == null){
-        return true;
-      }
-
-      if ($this->outlookAdToken->expires_in > now()) {
-        return true;
-      }
-      return false;
-
-    }
-
-    private function me(){
-        // GET https://graph.microsoft.com/v1.0/me
-        //GET https://graph.microsoft.com/v1.0/me Authorization: Bearer {delegated_access_token}
-        $response = Http::withToken(session('graph_token'))
-        ->get("https://graph.microsoft.com/v1.0/me");
-        return $response->json();
-    }
-
-    public function sendMail( $from, $to, $subject, $body)
+    /**
+     * Send email using Microsoft Graph API from customer's tenant
+     *
+     * @param string $fromEmail Sender email (must exist in customer's M365 tenant)
+     * @param string|array $to Recipient email(s)
+     * @param string $subject Email subject
+     * @param string $htmlBody Email body (HTML)
+     * @param array $options Additional options (cc, bcc, attachments, etc.)
+     * @return array Response from Graph API
+     * @throws \Exception
+     */
+    public function sendEmail(string $fromEmail, $to, string $subject, string $htmlBody, array $options = []): array
     {
-        // $token = $this->getAccessToken(
-        //     $company->tenant_id,
-        //     $company->client_id,
-        //     $company->client_secret
-        // );
         $token = $this->getAccessToken();
 
-        $pp = Http::withToken($token)
-            ->post("https://graph.microsoft.com/v1.0/users/{$from}/sendMail", [
-                "message" => [
-                    "subject" => $subject,
-                    "body" => [
-                        "contentType" => "HTML",
-                        "content" => $body
-                    ],
-                    "toRecipients" => [
-                        [
-                            "emailAddress" => [
-                                "address" => $to
-                            ]
-                        ]
-                    ],
-                    // "internetMessageHeaders" => [
-                    //     [
-                    //         "name" => "X-Sparrohost-Phising",
-                    //         "value" => Str::random(8)
-                    //     ]
-                    // ]
-                    "singleValueExtendedProperties" => [
-                        [
-                            "id" => "String {00020386-0000-0000-C000-000000000046} Name X-Sparrohost-Phising",
-                            "value" => Str::random(8)
-                        ]
-                    ]
-                ],
-                // "saveToSentItems" => true
+        // Prepare recipients
+        $toRecipients = is_array($to)
+            ? array_map(fn($email) => ['emailAddress' => ['address' => $email]], $to)
+            : [['emailAddress' => ['address' => $to]]];
+
+        $message = [
+            'subject' => $subject,
+            'body' => [
+                'contentType' => 'HTML',
+                'content' => $htmlBody,
+            ],
+            'toRecipients' => $toRecipients,
+        ];
+
+        // Add CC recipients
+        if (!empty($options['cc'])) {
+            $message['ccRecipients'] = is_array($options['cc'])
+                ? array_map(fn($email) => ['emailAddress' => ['address' => $email]], $options['cc'])
+                : [['emailAddress' => ['address' => $options['cc']]]];
+        }
+
+        // Add BCC recipients
+        if (!empty($options['bcc'])) {
+            $message['bccRecipients'] = is_array($options['bcc'])
+                ? array_map(fn($email) => ['emailAddress' => ['address' => $email]], $options['bcc'])
+                : [['emailAddress' => ['address' => $options['bcc']]]];
+        }
+
+        // Add custom headers
+        if (!empty($options['headers'])) {
+            $message['internetMessageHeaders'] = [];
+            foreach ($options['headers'] as $name => $value) {
+                $message['internetMessageHeaders'][] = [
+                    'name' => $name,
+                    'value' => $value,
+                ];
+            }
+        }
+
+        // Add DMI tracking header (like CanIPhish)
+        // $message['internetMessageHeaders'][] = [
+        //     'name' => 'X-DMI-Campaign-ID',
+        //     'value' => $options['campaign_id'] ?? uniqid('dmi-', true),
+        // ];
+
+        // Add reply-to
+        if (!empty($options['reply_to'])) {
+            $message['replyTo'] = [['emailAddress' => ['address' => $options['reply_to']]]];
+        }
+
+        // Add importance
+        if (!empty($options['importance'])) {
+            $message['importance'] = $options['importance']; // low, normal, high
+        }
+
+        $payload = [
+            'message' => $message,
+            'saveToSentItems' => $options['save_to_sent'] ?? false,
+        ];
+
+        // Send email via Graph API
+        $response = Http::withToken($token)
+            ->post("https://graph.microsoft.com/v1.0/users/{$fromEmail}/sendMail", $payload);
+
+        if ($response->failed()) {
+            Log::error('Email send failed', [
+                'tenant_id' => $this->currentTenantId,
+                'from' => $fromEmail,
+                'to' => $to,
+                'status' => $response->status(),
+                'error' => $response->body(),
             ]);
-        dd($pp->json());
+
+            throw new \Exception('Failed to send email: ' . $response->body());
+        }
+
+        Log::info('Email sent successfully', [
+            'tenant_id' => $this->currentTenantId,
+            'from' => $fromEmail,
+            'to' => $to,
+            'subject' => $subject,
+        ]);
+
+        return [
+            'success' => true,
+            'message' => 'Email sent successfully',
+            'campaign_id' => $options['campaign_id'] ?? null,
+        ];
     }
 
-
-    public function sendDmiMail($to, $subject, $body)
+    /**
+     * Send email on behalf of another user
+     * Requires "Send on behalf" permission configured in M365
+     *
+     * @param string $mailboxOwner The mailbox to send from
+     * @param string $fromDisplay The display "From" address
+     * @param string|array $to Recipients
+     * @param string $subject Subject
+     * @param string $htmlBody HTML body
+     * @param array $options Additional options
+     * @return array
+     */
+    public function sendOnBehalf(string $mailboxOwner, string $fromDisplay, $to, string $subject, string $htmlBody, array $options = []): array
     {
-       $m  = Mail::send([], [], function ($message) use ($to, $subject, $body) {
-            $message->to($to)
-                ->from('test@securitynotice.org', 'Security Notice')
-                ->subject($subject)
-                ->html($body);
+        $token = $this->getAccessToken();
 
-            // Custom header like CanIPhish
-            $message->getHeaders()->addTextHeader(
-                'X-CanIPhish',
-                uniqid('dmi-', true)
-            );
-        });
-        dd($m);
+        $toRecipients = is_array($to)
+            ? array_map(fn($email) => ['emailAddress' => ['address' => $email]], $to)
+            : [['emailAddress' => ['address' => $to]]];
+
+        $message = [
+            'subject' => $subject,
+            'body' => [
+                'contentType' => 'HTML',
+                'content' => $htmlBody,
+            ],
+            'from' => [
+                'emailAddress' => ['address' => $fromDisplay]
+            ],
+            'toRecipients' => $toRecipients,
+        ];
+
+        // Add custom headers
+        if (!empty($options['headers'])) {
+            $message['internetMessageHeaders'] = [];
+            foreach ($options['headers'] as $name => $value) {
+                $message['internetMessageHeaders'][] = [
+                    'name' => $name,
+                    'value' => $value,
+                ];
+            }
+        }
+
+        $payload = [
+            'message' => $message,
+            'saveToSentItems' => $options['save_to_sent'] ?? true,
+        ];
+
+        $response = Http::withToken($token)
+            ->post("https://graph.microsoft.com/v1.0/users/{$mailboxOwner}/sendMail", $payload);
+
+        if ($response->failed()) {
+            Log::error('Send on behalf failed', [
+                'tenant_id' => $this->currentTenantId,
+                'mailbox_owner' => $mailboxOwner,
+                'from_display' => $fromDisplay,
+                'error' => $response->body(),
+            ]);
+
+            throw new \Exception('Failed to send email on behalf: ' . $response->body());
+        }
+
+        return [
+            'success' => true,
+            'message' => 'Email sent on behalf successfully',
+        ];
     }
 
-    public function sendMailOnBehalf($transportUser, $fromUser, $to, $subject, $body)
+    /**
+     * Get user information from Microsoft Graph
+     *
+     * @param string $userEmail User's email address
+     * @return array User information
+     */
+    public function getUserInfo(string $userEmail): array
     {
         $token = $this->getAccessToken();
 
         $response = Http::withToken($token)
-            ->post("https://graph.microsoft.com/v1.0/users/{$transportUser}/sendMail", [
-                "message" => [
-                    "subject" => $subject,
-                    "body" => [
-                        "contentType" => "HTML",
-                        "content" => $body
-                    ],
-                    "from" => [
-                        "emailAddress" => [
-                            "address" => $fromUser
-                        ]
-                    ],
-                    "toRecipients" => [
-                        [
-                            "emailAddress" => [
-                                "address" => $to
-                            ]
-                        ]
-                    ]
-                ],
-                "saveToSentItems" => true
-            ]);
-        dd($response->json());
+            ->get("https://graph.microsoft.com/v1.0/users/{$userEmail}");
+
+        if ($response->failed()) {
+            throw new \Exception('Failed to get user info: ' . $response->body());
+        }
+
         return $response->json();
     }
 
+    /**
+     * List all mailboxes in the tenant
+     * Useful for showing available "from" addresses
+     *
+     * @param int $limit Maximum number of mailboxes to return
+     * @return array
+     */
+    public function listMailboxes(int $limit = 100): array
+    {
+        $token = $this->getAccessToken();
 
+        $response = Http::withToken($token)
+            ->get("https://graph.microsoft.com/v1.0/users?\$top={$limit}&\$select=id,displayName,mail,userPrincipalName");
 
+        if ($response->failed()) {
+            throw new \Exception('Failed to list mailboxes: ' . $response->body());
+        }
 
-
-    public function sendMessage($message=null){
-
-        $this->accessToken = $this->getAccessToken();
-        // echo $this->accessToken;
-        // exit;
-        $userId = $this->getUserId("faisal@sparrowhost.in");
-        // dd($userId);
-
-
-        $chatId = $this->getChatId($userId);
-        // dd($chatId);
-
-       $abc = Http::withToken(session('graph_token'))
-        ->post("https://graph.microsoft.com/v1.0/chats/$chatId/messages", [
-            "body" => [
-                "contentType" => "html",
-                "content" => "🚨 <b>Important Notice</b><br>Your report is ready."
-            ]
-        ]);
-        dd($abc->json());
+        return $response->json()['value'] ?? [];
     }
 
+    /**
+     * Validate that the tenant has proper permissions
+     *
+     * @return bool
+     */
+    public function validatePermissions(): bool
+    {
+        try {
+            $token = $this->getAccessToken();
 
+            // Try to access Graph API
+            $response = Http::withToken($token)
+                ->get('https://graph.microsoft.com/v1.0/me');
+
+            return $response->successful();
+        } catch (\Exception $e) {
+            Log::error('Permission validation failed', [
+                'tenant_id' => $this->currentTenantId,
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
 }

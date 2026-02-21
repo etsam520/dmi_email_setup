@@ -35,4 +35,12 @@ return [
         ],
     ],
 
+    'microsoft' => [
+        'client_id' => env('AZURE_CLIENT_ID'),
+        'client_secret' => env('AZURE_CLIENT_SECRET'),
+        'redirect' => env('AZURE_REDIRECT_URI', env('APP_URL') . '/auth/microsoft/callback'),
+        'tenant' => env('AZURE_TENANT_ID', 'common'), // 'common' for multi-tenant
+        'graph_version' => env('AZURE_GRAPH_VERSION', 'v1.0'),
+    ],
+
 ];

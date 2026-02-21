@@ -13,13 +13,20 @@ return new class extends Migration
     {
         Schema::create('outlook_ad_tokens', function (Blueprint $table) {
             $table->id();
-            $table->string('access_token');
-            $table->string('refresh_token');
-            $table->integer('expires_in');
-            $table->string('token_type');
-            $table->string('scope');
-            $table->string('tenant_id');
+            $table->string('tenant_id')->unique(); // Customer's Azure AD Tenant ID
+            $table->string('tenant_name')->nullable(); // Customer company name
+            $table->text('access_token');// Can be long
+            $table->text('refresh_token')->nullable(); // Can be long
+            $table->timestamp('expires_at'); // Token expiry timestamp
+            $table->string('token_type')->default('Bearer');
+            $table->text('scope')->nullable();
+            $table->string('admin_email')->nullable(); // Who gave consent
+            $table->timestamp('consent_granted_at')->nullable();
+            $table->boolean('is_active')->default(true);
             $table->timestamps();
+
+            // Indexes for better performance
+            $table->index(['tenant_id', 'is_active']);
         });
     }
 
